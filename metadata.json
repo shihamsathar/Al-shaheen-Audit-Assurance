@@ -1,0 +1,6 @@
+{
+  "name": "Al Shaheen Audit & Assurance — Year-End Document Portal",
+  "description": "Mobile-first Year-End Audit Document Collection Portal and Auditor Dashboard for Al Shaheen Audit & Assurance in Qatar.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
