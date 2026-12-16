@@ -121,13 +121,18 @@ export const SubmissionReceipt: React.FC<SubmissionReceiptProps> = ({
             <div>
               <dt className="text-slate-500 text-xs">{t.receiptContactWhatsApp}</dt>
               <dd className="font-medium text-slate-900 mt-0.5">
-                {submission.clientInfo.contactPerson}{' '}
-                <span className="text-slate-400" aria-hidden="true">
-                  ·
-                </span>{' '}
-                <span dir="ltr" className="font-mono tabular-nums inline-block">
-                  {submission.clientInfo.mobileNumber}
-                </span>
+                {submission.clientInfo.contactPerson}
+                {submission.clientInfo.mobileNumber.trim() && (
+                  <>
+                    {' '}
+                    <span className="text-slate-400" aria-hidden="true">
+                      ·
+                    </span>{' '}
+                    <span dir="ltr" className="font-mono tabular-nums inline-block">
+                      {submission.clientInfo.mobileNumber}
+                    </span>
+                  </>
+                )}
               </dd>
             </div>
             <div>

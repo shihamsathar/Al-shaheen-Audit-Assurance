@@ -1,14 +1,12 @@
-import { SEED_SUBMISSIONS, createEmptyDocumentMap } from '../data/auditDocuments';
+import { createEmptyDocumentMap } from '../data/auditDocuments';
 import type {
-  AuditSubmission,
   ClientInfo,
   DocumentSlotState,
   TrialBalanceSheetData,
 } from '../types/audit';
 import { createDefaultTrialBalanceSheet } from './trialBalanceExcel';
 
-const SUBMISSIONS_STORAGE_KEY = 'al_shaheen_audit_submissions_v1';
-const DRAFT_STORAGE_KEY = 'al_shaheen_audit_draft_v1';
+const DRAFT_STORAGE_KEY_PREFIX = 'al_shaheen_audit_draft_v2';
 
 export interface ClientDraftState {
   clientInfo: ClientInfo;
@@ -25,47 +23,28 @@ export const DEFAULT_CLIENT_INFO: ClientInfo = {
   financialYear: 'FY 2026',
 };
 
-export function loadSubmissions(): AuditSubmission[] {
-  try {
-    const raw = window.localStorage.getItem(SUBMISSIONS_STORAGE_KEY);
-    if (!raw) {
-      window.localStorage.setItem(
-        SUBMISSIONS_STORAGE_KEY,
-        JSON.stringify(SEED_SUBMISSIONS)
-      );
-      return SEED_SUBMISSIONS;
-    }
-    const parsed = JSON.parse(raw) as AuditSubmission[];
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return SEED_SUBMISSIONS;
-    }
-    return parsed;
-  } catch {
-    return SEED_SUBMISSIONS;
-  }
+function getDraftKey(accountId?: string): string {
+  const safeId = accountId ? accountId.replace(/[^a-zA-Z0-9_-]/g, '') : 'anon';
+  return `${DRAFT_STORAGE_KEY_PREFIX}:${safeId}`;
 }
 
-export function saveSubmissions(submissions: AuditSubmission[]): void {
-  try {
-    window.localStorage.setItem(
-      SUBMISSIONS_STORAGE_KEY,
-      JSON.stringify(submissions)
-    );
-  } catch {
-    // Ignore storage quota errors cleanly
-  }
+export function createEmptyDraft(prefill?: Partial<ClientInfo>): ClientDraftState {
+  return {
+    clientInfo: {
+      ...DEFAULT_CLIENT_INFO,
+      ...(prefill ?? {}),
+    },
+    documents: createEmptyDocumentMap(),
+    notes: '',
+    trialBalanceSheet: createDefaultTrialBalanceSheet(),
+  };
 }
 
-export function loadDraft(): ClientDraftState {
+export function loadDraft(accountId?: string, prefill?: Partial<ClientInfo>): ClientDraftState {
   try {
-    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getDraftKey(accountId));
     if (!raw) {
-      return {
-        clientInfo: { ...DEFAULT_CLIENT_INFO },
-        documents: createEmptyDocumentMap(),
-        notes: '',
-        trialBalanceSheet: createDefaultTrialBalanceSheet(),
-      };
+      return createEmptyDraft(prefill);
     }
     const parsed = JSON.parse(raw) as Partial<ClientDraftState>;
     const mergedDocs = createEmptyDocumentMap();
@@ -78,7 +57,6 @@ export function loadDraft(): ClientDraftState {
             files: Array.isArray(parsed.documents[key].files)
               ? parsed.documents[key].files.map((f) => ({
                   ...f,
-                  // Blob URLs do not survive full page reloads; clear stale blob URLs
                   previewUrl:
                     f.previewUrl && f.previewUrl.startsWith('blob:')
                       ? undefined
@@ -102,6 +80,7 @@ export function loadDraft(): ClientDraftState {
     return {
       clientInfo: {
         ...DEFAULT_CLIENT_INFO,
+        ...(prefill ?? {}),
         ...(parsed.clientInfo ?? {}),
       },
       documents: mergedDocs,
@@ -109,18 +88,12 @@ export function loadDraft(): ClientDraftState {
       trialBalanceSheet,
     };
   } catch {
-    return {
-      clientInfo: { ...DEFAULT_CLIENT_INFO },
-      documents: createEmptyDocumentMap(),
-      notes: '',
-      trialBalanceSheet: createDefaultTrialBalanceSheet(),
-    };
+    return createEmptyDraft(prefill);
   }
 }
 
-export function saveDraft(draft: ClientDraftState): void {
+export function saveDraft(draft: ClientDraftState, accountId?: string): void {
   try {
-    // Strip ephemeral blob: URLs before persisting to localStorage
     const sanitizedDocs: Record<string, DocumentSlotState> = {};
     for (const [docId, slot] of Object.entries(draft.documents)) {
       sanitizedDocs[docId] = {
@@ -135,7 +108,7 @@ export function saveDraft(draft: ClientDraftState): void {
       };
     }
     window.localStorage.setItem(
-      DRAFT_STORAGE_KEY,
+      getDraftKey(accountId),
       JSON.stringify({
         ...draft,
         documents: sanitizedDocs,
@@ -146,9 +119,9 @@ export function saveDraft(draft: ClientDraftState): void {
   }
 }
 
-export function clearDraft(): void {
+export function clearDraft(accountId?: string): void {
   try {
-    window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+    window.localStorage.removeItem(getDraftKey(accountId));
   } catch {
     // Ignore
   }

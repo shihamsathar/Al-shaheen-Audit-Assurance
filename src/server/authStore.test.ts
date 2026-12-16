@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  LoginRateLimiter,
   PortalDatabase,
   PortalError,
   createSessionToken,
   hashPassword,
+  resolveDatabasePath,
   verifyPassword,
   verifySessionToken,
 } from './authStore.ts';
@@ -17,13 +19,23 @@ test('scrypt password hashing and HMAC session tokens verify cleanly', () => {
 
   const secret = 'test-signing-secret-32-bytes-long-value';
   const token = createSessionToken(
-    { accountId: 'acc-1', role: 'admin', tokenVersion: 1 },
+    { accountId: 'acc-1', role: 'admin', tokenVersion: 1, jti: 'ses-test-1' },
     secret
   );
   const verified = verifySessionToken(token, secret);
   assert.equal(verified?.accountId, 'acc-1');
   assert.equal(verified?.role, 'admin');
+  assert.equal(verified?.jti, 'ses-test-1');
   assert.equal(verifySessionToken(`${token}tampered`, secret), null);
+});
+
+test('resolveDatabasePath rejects invalid env secrets and defaults safely', () => {
+  assert.equal(resolveDatabasePath('789', '/app/applet'), '/app/applet/data/portal.sqlite');
+  assert.equal(resolveDatabasePath('randomword', '/app/applet'), '/app/applet/data/portal.sqlite');
+  assert.equal(resolveDatabasePath(undefined, '/app/applet'), '/app/applet/data/portal.sqlite');
+  assert.equal(resolveDatabasePath(':memory:', '/app/applet'), ':memory:');
+  assert.equal(resolveDatabasePath('/var/data/portal.sqlite', '/app/applet'), '/var/data/portal.sqlite');
+  assert.equal(resolveDatabasePath('data/custom.db', '/app/applet'), '/app/applet/data/custom.db');
 });
 
 test('full 3-tier Admin -> User -> Client hierarchy enforces strict RBAC and scoping', () => {
@@ -50,7 +62,7 @@ test('full 3-tier Admin -> User -> Client hierarchy enforces strict RBAC and sco
       (err: unknown) => err instanceof PortalError && err.code === 'ADMIN_ALREADY_EXISTS'
     );
 
-    // 2. Admin creates two Users (Hashan and Wafeq)
+    // 2. Admin creates Staff Users (Hashan and Wafeq)
     const hashan = store.createAccount(admin, {
       fullName: 'Hashan',
       username: 'hashan',
@@ -66,9 +78,9 @@ test('full 3-tier Admin -> User -> Client hierarchy enforces strict RBAC and sco
     assert.equal(hashan.role, 'user');
     assert.equal(hashan.parentId, admin.id);
 
-    // Verify User login works
     const hashanAuth = store.authenticate('hashan', 'HashanPass123');
     assert.equal(hashanAuth?.account.id, hashan.id);
+    assert.equal(hashanAuth?.account.parentName, 'Rizwan');
     assert.equal(store.authenticate('hashan', 'wrongpass'), null);
 
     // 3. Hashan creates a Client (Typing Centre) — server forces role='client' & parentId=hashan.id
@@ -76,11 +88,14 @@ test('full 3-tier Admin -> User -> Client hierarchy enforces strict RBAC and sco
       fullName: 'Al Rayyan Typing Centre',
       username: 'alrayyan_tc',
       password: 'ClientPass123',
-      role: 'admin', // Attempted privilege escalation MUST be ignored
-      parentId: wafeq.id, // Attempted cross-parent assignment MUST be ignored
+      role: 'admin',
+      parentId: wafeq.id,
     });
     assert.equal(typingCentreA.role, 'client');
     assert.equal(typingCentreA.parentId, hashan.id);
+
+    const tcAuth = store.authenticate('alrayyan_tc', 'ClientPass123');
+    assert.equal(tcAuth?.account.parentName, 'Hashan');
 
     const typingCentreB = store.createAccount(wafeq, {
       fullName: 'Doha Express Typing Centre',
@@ -89,15 +104,20 @@ test('full 3-tier Admin -> User -> Client hierarchy enforces strict RBAC and sco
     });
     assert.equal(typingCentreB.parentId, wafeq.id);
 
-    // 4. Cross-user isolation: Hashan only sees Typing Centre A; Wafeq only sees Typing Centre B; Admin sees all 4
-    const hashanClients = store.listAccountsForActor(hashan);
-    assert.equal(hashanClients.length, 1);
-    assert.equal(hashanClients[0].id, typingCentreA.id);
+    // Admin can also create a Direct Client under Admin
+    const directClient = store.createAccount(admin, {
+      fullName: 'Lusail Direct Typing Centre',
+      username: 'lusail_direct',
+      password: 'DirectPass123',
+      role: 'client',
+    });
+    assert.equal(directClient.role, 'client');
+    assert.equal(directClient.parentId, admin.id);
 
-    const adminTree = store.listAccountsForActor(admin);
-    assert.equal(adminTree.length, 4);
+    // 4. Cross-user isolation
+    assert.equal(store.listAccountsForActor(hashan).length, 1);
+    assert.equal(store.listAccountsForActor(admin).length, 6);
 
-    // Wafeq CANNOT edit or delete Hashan's client
     assert.throws(
       () => store.updateAccount(wafeq, typingCentreA.id, { password: 'NewPassword999' }),
       (err: unknown) => err instanceof PortalError && err.status === 403
@@ -106,8 +126,6 @@ test('full 3-tier Admin -> User -> Client hierarchy enforces strict RBAC and sco
       () => store.deleteAccount(wafeq, typingCentreA.id),
       (err: unknown) => err instanceof PortalError && err.status === 403
     );
-
-    // Client CANNOT create accounts or list accounts
     assert.throws(
       () =>
         store.createAccount(typingCentreA, {
@@ -118,7 +136,7 @@ test('full 3-tier Admin -> User -> Client hierarchy enforces strict RBAC and sco
       (err: unknown) => err instanceof PortalError && err.status === 403
     );
 
-    // 5. Client submits an audit package -> scoped strictly to Client, Hashan, and Admin (NOT Wafeq!)
+    // 5. Client submits audit package -> scoped strictly to Client, Hashan, and Admin (NOT Wafeq)
     const submission = store.createSubmission(typingCentreA, {
       referenceId: 'ALS-2026-4410',
       clientInfo: {
@@ -145,7 +163,6 @@ test('full 3-tier Admin -> User -> Client hierarchy enforces strict RBAC and sco
     assert.equal(store.listSubmissionsForActor(admin).length, 1);
     assert.equal(store.listSubmissionsForActor(wafeq).length, 0);
 
-    // Hashan can review own client's submission; Wafeq CANNOT
     const reviewed = store.updateDocumentReview(hashan, submission.id, 'cr-copy', 'verified');
     assert.equal(reviewed.documents['cr-copy'].reviewStatus, 'verified');
 
@@ -154,29 +171,126 @@ test('full 3-tier Admin -> User -> Client hierarchy enforces strict RBAC and sco
       (err: unknown) => err instanceof PortalError && err.status === 403
     );
 
-    // 6. Password reset bumps tokenVersion so existing sessions become invalid
+    // 6. Password reset bumps tokenVersion
     const beforeVersion = store.getAccountWithVersion(typingCentreA.id)!.tokenVersion;
     store.updateAccount(hashan, typingCentreA.id, { password: 'UpdatedClientPass789' });
-    const afterVersion = store.getAccountWithVersion(typingCentreA.id)!.tokenVersion;
-    assert.equal(afterVersion, beforeVersion + 1);
+    assert.equal(store.getAccountWithVersion(typingCentreA.id)!.tokenVersion, beforeVersion + 1);
     assert.equal(store.authenticate('alrayyan_tc', 'ClientPass123'), null);
     assert.ok(store.authenticate('alrayyan_tc', 'UpdatedClientPass789'));
 
-    // 7. Environment ADMIN_PASSWORD always overrides claimed fallback admin password
-    assert.equal(
-      store.authenticate('rizwan', 'AdminPassword2026', {
-        username: 'rizwan',
-        password: 'EnvOverridePassword99',
-      }),
-      null
-    );
-    assert.ok(
-      store.authenticate('rizwan', 'EnvOverridePassword99', {
-        username: 'rizwan',
-        password: 'EnvOverridePassword99',
-      })
-    );
+    // 7. Admin deleting Staff User cascades to Clients while preserving archived submissions
+    store.deleteAccount(admin, hashan.id);
+    assert.equal(store.getAccountWithVersion(hashan.id), null);
+    assert.equal(store.getAccountWithVersion(typingCentreA.id), null);
+    const archived = store.listSubmissionsForActor(admin);
+    assert.equal(archived.length, 1);
+    assert.equal(archived[0].referenceId, 'ALS-2026-4410');
   } finally {
     store.close();
   }
+});
+
+test('per-session lifecycle, repeated login/logout, strong password policy, Admin edit & bulk reset', () => {
+  const store = new PortalDatabase(':memory:');
+  try {
+    assert.throws(
+      () =>
+        store.claimInitialAdmin({
+          fullName: 'Rizwan',
+          username: 'rizwan',
+          password: 'OnlyLettersPassword',
+        }),
+      (err: unknown) => err instanceof PortalError && err.code === 'WEAK_PASSWORD'
+    );
+
+    const { account: admin } = store.claimInitialAdmin({
+      fullName: 'Rizwan',
+      username: 'rizwan',
+      password: 'AdminStrong2026',
+    });
+    const userA = store.createAccount(admin, {
+      fullName: 'Hashan',
+      username: 'hashan',
+      password: 'HashanStrong2026',
+    });
+    const userB = store.createAccount(admin, {
+      fullName: 'Wafeq',
+      username: 'wafeq',
+      password: 'WafeqStrong2026',
+    });
+    const clientA = store.createAccount(userA, {
+      fullName: 'Al Rayyan Typing',
+      username: 'rayyan_tc',
+      password: 'ClientStrong2026',
+    });
+
+    // Independent per-session jti revocation
+    const s1 = store.createSession(userA.id);
+    const s2 = store.createSession(userA.id);
+    assert.equal(store.isSessionActive(s1.jti, userA.id), true);
+    assert.equal(store.isSessionActive(s2.jti, userA.id), true);
+    store.revokeSession(s1.jti);
+    assert.equal(store.isSessionActive(s1.jti, userA.id), false);
+    assert.equal(store.isSessionActive(s2.jti, userA.id), true);
+
+    // Login counters increment cleanly
+    const l1 = store.authenticate('rayyan_tc', 'ClientStrong2026');
+    const l2 = store.authenticate('rayyan_tc', 'ClientStrong2026');
+    assert.equal(l1?.account.loginCount, 1);
+    assert.equal(l2?.account.loginCount, 2);
+    assert.ok(l2?.account.lastLoginAt);
+
+    // Admin can edit username & reassign client to another Staff User
+    const clientSession = store.createSession(clientA.id);
+    const updatedClient = store.updateAccount(admin, clientA.id, {
+      fullName: 'Al Rayyan Pro Typing',
+      username: 'rayyan_pro',
+      parentId: userB.id,
+      phone: '+974 5599 1234',
+      crNumber: '223344',
+    });
+    assert.equal(updatedClient.username, 'rayyan_pro');
+    assert.equal(updatedClient.parentId, userB.id);
+    assert.equal(store.isSessionActive(clientSession.jti, clientA.id), false);
+    assert.ok(store.authenticate('rayyan_pro', 'ClientStrong2026'));
+
+    // Admin updates own profile & username
+    const updatedAdmin = store.updateOwnProfile(admin.id, {
+      currentPassword: 'AdminStrong2026',
+      fullName: 'Rizwan Chief',
+      username: 'rizwan_chief',
+      phone: '+974 5500 9999',
+    });
+    assert.equal(updatedAdmin.account.username, 'rizwan_chief');
+    assert.ok(store.authenticate('rizwan_chief', 'AdminStrong2026'));
+
+    // Bulk password reset rotates all managed accounts
+    const resetList = store.resetAllManagedPasswords(updatedAdmin.account, 'AdminStrong2026');
+    assert.equal(resetList.length, 3);
+    for (const item of resetList) {
+      assert.ok(item.newPassword.length >= 12);
+      assert.ok(store.authenticate(item.username, item.newPassword));
+    }
+  } finally {
+    store.close();
+  }
+});
+
+test('LoginRateLimiter enforces lockout, resets on success, and clears by username', () => {
+  const limiter = new LoginRateLimiter(3, 60_000);
+  const t0 = 1_000_000;
+
+  limiter.recordFailure('ip1:hashan', t0);
+  limiter.recordFailure('ip1:hashan', t0 + 100);
+  limiter.recordFailure('ip1:hashan', t0 + 200);
+  assert.equal(limiter.check('ip1:hashan', t0 + 300).allowed, false);
+  assert.equal(limiter.check('ip2:wafeq', t0 + 300).allowed, true);
+  assert.equal(limiter.check('ip1:hashan', t0 + 60_201).allowed, true);
+
+  limiter.recordFailure('ip3:hashan', t0);
+  limiter.recordFailure('ip3:hashan', t0);
+  limiter.recordFailure('ip3:hashan', t0);
+  assert.equal(limiter.check('ip3:hashan', t0 + 10).allowed, false);
+  limiter.clearForUsername('hashan');
+  assert.equal(limiter.check('ip3:hashan', t0 + 20).allowed, true);
 });

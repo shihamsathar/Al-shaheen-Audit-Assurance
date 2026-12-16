@@ -111,7 +111,7 @@ export function validateClientInfo(
   }
 
   const localDigits = extractLocalQatarDigits(info.mobileNumber);
-  if (localDigits.length < 8) {
+  if (localDigits.length > 0 && localDigits.length < 8) {
     errors.mobileNumber = t.errMobileNumber;
   }
 

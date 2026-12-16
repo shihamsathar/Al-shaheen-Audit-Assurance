@@ -12,7 +12,7 @@ import {
 import { FINANCIAL_YEARS } from '../data/auditDocuments';
 import { useLanguage } from '../i18n/LanguageContext';
 import type { ClientInfo, ClientInfoErrors } from '../types/audit';
-import { normalizeQatarPhone } from '../utils/auditLogic';
+import { extractLocalQatarDigits, normalizeQatarPhone } from '../utils/auditLogic';
 
 interface ClientIdentificationFormProps {
   clientInfo: ClientInfo;
@@ -77,9 +77,10 @@ export const ClientIdentificationForm: React.FC<ClientIdentificationFormProps> =
   };
 
   const handlePhoneBlur = () => {
+    const localDigits = extractLocalQatarDigits(clientInfo.mobileNumber);
     onChange({
       ...clientInfo,
-      mobileNumber: normalizeQatarPhone(clientInfo.mobileNumber),
+      mobileNumber: localDigits.length > 0 ? normalizeQatarPhone(clientInfo.mobileNumber) : '',
     });
   };
 
@@ -375,7 +376,8 @@ export const ClientIdentificationForm: React.FC<ClientIdentificationFormProps> =
             htmlFor="mobile-number"
             className="block text-sm font-semibold text-slate-800 mb-1.5"
           >
-            {t.mobileNumberLabel} <span className="text-red-600">*</span>
+            {t.mobileNumberLabel}{' '}
+            <span className="text-xs font-normal text-slate-400">({t.statusOptional})</span>
           </label>
           <div className="relative">
             <Phone

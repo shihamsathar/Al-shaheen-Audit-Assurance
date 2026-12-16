@@ -72,7 +72,7 @@ test('calculateProgress counts 10 core documents across Sections A-C', () => {
   assert.equal(half.percentage, 70);
 });
 
-test('validateClientInfo enforces all required Qatar client fields', () => {
+test('validateClientInfo enforces required Qatar client fields and treats mobile number as optional', () => {
   const emptyErrors = validateClientInfo({
     companyName: '',
     crNumber: '',
@@ -84,8 +84,27 @@ test('validateClientInfo enforces all required Qatar client fields', () => {
   assert.ok(emptyErrors.companyName);
   assert.ok(emptyErrors.crNumber);
   assert.ok(emptyErrors.contactPerson);
-  assert.ok(emptyErrors.mobileNumber);
+  assert.equal(emptyErrors.mobileNumber, undefined);
   assert.ok(emptyErrors.financialYear);
+
+  const partialPhoneErrors = validateClientInfo({
+    companyName: 'Al Shaheen Logistics W.L.L.',
+    crNumber: '124578',
+    contactPerson: 'Ahmed Al-Thani',
+    mobileNumber: '+974 551',
+    financialYear: 'FY 2026',
+  });
+  assert.equal(hasValidationErrors(partialPhoneErrors), true);
+  assert.ok(partialPhoneErrors.mobileNumber);
+
+  const validWithoutPhoneErrors = validateClientInfo({
+    companyName: 'Al Shaheen Logistics W.L.L.',
+    crNumber: '124578',
+    contactPerson: 'Ahmed Al-Thani',
+    mobileNumber: '',
+    financialYear: 'FY 2026',
+  });
+  assert.equal(hasValidationErrors(validWithoutPhoneErrors), false);
 
   const validErrors = validateClientInfo({
     companyName: 'Al Shaheen Logistics W.L.L.',

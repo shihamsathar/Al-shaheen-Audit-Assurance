@@ -83,13 +83,13 @@ export interface PortalAccount {
   role: AccountRole;
   parentId: string | null;
   parentName?: string | null;
-  phone: string;
-  companyName: string;
-  crNumber: string;
+  phone?: string;
+  crNumber?: string;
   active: boolean;
   createdAt: string;
-  clientCount?: number;
-  submissionCount?: number;
+  lastLoginAt?: string | null;
+  loginCount?: number;
+  passwordUpdatedAt?: string | null;
 }
 
 export interface AuditSubmission {
